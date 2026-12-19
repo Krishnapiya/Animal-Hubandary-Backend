@@ -12,7 +12,9 @@ public interface RegistrationInspectionRepository
                 Long> {
 
     Optional<RegistrationInspection>
+
             findTopByApplication_IdOrderByIdDesc(
+
                     Long applicationId);
 
     List<RegistrationInspection>

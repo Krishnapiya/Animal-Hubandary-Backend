@@ -16,4 +16,7 @@ public interface ComplaintRegistrationRepository
 
     List<ComplaintRegistration> findByCitizenUserIdOrderByIdDesc(
             Long citizenUserId);
+
+    List<ComplaintRegistration> findAllByOrderByIdDesc();
+
 }

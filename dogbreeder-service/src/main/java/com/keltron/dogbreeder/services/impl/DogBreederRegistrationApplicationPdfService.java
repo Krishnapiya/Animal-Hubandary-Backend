@@ -358,10 +358,49 @@ public class DogBreederRegistrationApplicationPdfService {
                 BOLD_FONT);
         addBlank(document);
 
+        Map<String, Object> breederMap = extractMap(data.get("breederDetails"));
+
         String ownerName = value(data.get("breederName"));
+        if ("-".equals(ownerName)) {
+            ownerName = value(breederMap.get("breederName"));
+        }
+        String panNumber = value(breederMap.get("panNumber"));
+        if ("-".equals(panNumber)) {
+            panNumber = value(data.get("panNumber"));
+        }
         String address = formatAddress(data);
+
         Map<String, Object> facility = asMap(data.get("facilityDetails"));
         Map<String, Object> declaration = asMap(data.get("declarationDetails"));
+
+        if ("-, -, - - -".equals(address) || address.startsWith("-, -")) {
+            address = formatAddress(breederMap);
+        }
+
+        String introduction = "Sir,\n\n"
+                + "I/We " + ownerName + " r/o " + address
+                + " with office address " + address
+                + " do hereby apply for registration to operate / continue operating a Dog Breeding Establishment, the particulars of which are set out below :-";
+
+        addText(document, introduction, NORMAL_FONT);
+        addBlank(document);
+
+        // Questionnaires
+        addQuestion(document, "1. Name and address of the Dog Breeding Establishment :", value(data.get("establishmentName")) + "\n" + address);
+        addQuestion(document, "1A. PAN Card Number :", panNumber);
+        addQuestion(document, "2. Name and address of the Breeder / Owner :", ownerName + "\n" + address);
+        addQuestion(document, "3. Telephone Number (Mobile / Landline) :", value(data.get("contactMobile")));
+        addQuestion(document, "4. Infrastructure and Accommodation Details :", value(data.get("infrastructureDetails")));
+        addQuestion(document, "5. Veterinary Support Arrangement :", value(data.get("veterinarySupportDetails")));
+        addQuestion(document, "6. Sanitation, Waste & Excreta Disposal Arrangements :", value(data.get("sanitationWasteDetails")));
+
+        // Dog Details Table
+        Paragraph title = new Paragraph("7. Details of Dogs proposed to be bred / housed in the Establishment", BOLD_FONT);
+        title.setSpacingBefore(8);
+        title.setSpacingAfter(8);
+        document.add(title);
+
+
         List<Map<String, Object>> dogsList = extractList(data.get("dogs"));
 
         addText(document,
@@ -796,6 +835,20 @@ public class DogBreederRegistrationApplicationPdfService {
             return objectMapper.convertValue(obj, new TypeReference<List<Map<String, Object>>>() {});
         } catch (Exception e) {
             return new ArrayList<>();
+        }
+    }
+
+    private Map<String, Object> extractMap(Object obj) {
+        if (obj == null) return new HashMap<>();
+        if (obj instanceof Map<?, ?> map) {
+            Map<String, Object> result = new HashMap<>();
+            map.forEach((k, v) -> result.put(String.valueOf(k), v));
+            return result;
+        }
+        try {
+            return objectMapper.convertValue(obj, new TypeReference<Map<String, Object>>() {});
+        } catch (Exception e) {
+            return new HashMap<>();
         }
     }
 
