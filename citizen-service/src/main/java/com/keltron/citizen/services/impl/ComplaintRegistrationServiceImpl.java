@@ -4,6 +4,9 @@ import java.util.List;
 import java.time.LocalDate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -18,6 +21,8 @@ import com.keltron.citizen.repository.ComplaintDocumentRepository;
 import com.keltron.citizen.repository.ComplaintRegistrationRepository;
 import com.keltron.utility.constants.GrievanceApplicationStatus;
 import com.keltron.utility.jpa.entity.ApplicationStatusMaster;
+import com.keltron.utility.jpa.entity.Users;
+import com.keltron.utility.jpa.repository.UsersRepository;
 import com.keltron.utility.manage.service.abs.AbstractJpaService;
 @Service
 public class ComplaintRegistrationServiceImpl
@@ -36,11 +41,19 @@ public class ComplaintRegistrationServiceImpl
     @Autowired
     private ComplaintRegistrationStatusHistoryServiceImpl historyService;
 
+    @Autowired
+    private UsersRepository usersRepository;
+
     @Override
     @Transactional
     public ComplaintRegistration save(ComplaintRegistrationDto dto) {
 
-        dto.setCitizenUserId(1L); // temporary
+        Users user = currentUser();
+        if (isCitizen(user)) {
+            dto.setCitizenUserId(user.getId());
+        } else if (dto.getCitizenUserId() == null) {
+            dto.setCitizenUserId(user.getId());
+        }
 
         if (dto.getComplaintNumber() == null
                 || dto.getComplaintNumber().isBlank()) {
@@ -87,10 +100,25 @@ public class ComplaintRegistrationServiceImpl
         return complaint;
     }
 
+    @Override
+    @Transactional
+    public ComplaintRegistration update(Long id, ComplaintRegistrationDto dto) {
+        assertCitizenOwnsComplaint(id);
+        Users user = currentUser();
+        if (isCitizen(user)) {
+            dto.setCitizenUserId(user.getId());
+        }
+        return super.update(id, dto);
+    }
+
     @Transactional(readOnly = true)
     public List<ComplaintRegistrationDto> getComplaints() {
+        Users user = currentUser();
+        List<ComplaintRegistration> complaints = isCitizen(user)
+                ? repository.findByCitizenUserIdOrderByIdDesc(user.getId())
+                : repository.findAll();
 
-        return repository.findAll()
+        return complaints
                 .stream()
                 .map(ComplaintRegistration::toDTO)
                 .toList();
@@ -98,6 +126,7 @@ public class ComplaintRegistrationServiceImpl
 
     @Transactional(readOnly = true)
     public ComplaintRegistrationViewDto getComplaint(Long id) {
+        assertCitizenOwnsComplaint(id);
 
         ComplaintRegistration complaint =
                 repository.findById(id)
@@ -151,6 +180,7 @@ public class ComplaintRegistrationServiceImpl
 
     @Transactional
     public Boolean deleteComplaint(Long id) {
+        assertCitizenOwnsComplaint(id);
 
         ComplaintRegistration complaint =
                 repository.findById(id)
@@ -363,5 +393,47 @@ public class ComplaintRegistrationServiceImpl
                 rejectedStatus.getStatusCode());
 
         return complaint.toDTO();
+    }
+
+    public void assertCitizenOwnsComplaint(Long complaintId) {
+        Users user = currentUser();
+        if (!isCitizen(user)) {
+            return;
+        }
+
+        ComplaintRegistration complaint = repository.findById(complaintId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Complaint not found"));
+
+        if (!user.getId().equals(complaint.getCitizenUserId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "You can only access your own complaints.");
+        }
+    }
+
+    private Users currentUser() {
+        Authentication authentication =
+                SecurityContextHolder.getContext().getAuthentication();
+
+        if (authentication == null
+                || !(authentication.getPrincipal() instanceof Jwt jwt)
+                || jwt.getSubject() == null
+                || jwt.getSubject().isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Login is required.");
+        }
+
+        return usersRepository.findByUsername(jwt.getSubject())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "User not found."));
+    }
+
+    private boolean isCitizen(Users user) {
+        return user.getRole() != null
+                && "CITIZEN".equalsIgnoreCase(user.getRole().getRoleName());
     }
 }

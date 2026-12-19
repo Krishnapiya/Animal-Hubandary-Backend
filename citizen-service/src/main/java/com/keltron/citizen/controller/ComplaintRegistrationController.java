@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import com.keltron.citizen.services.impl.ComplaintDownloadService;
 import com.keltron.citizen.services.impl.ComplaintInvestigationServiceImpl;
 import com.keltron.citizen.dto.ComplaintInvestigationDto;
 import com.keltron.citizen.dto.ComplaintRegistrationDto;
@@ -32,6 +33,8 @@ public class ComplaintRegistrationController {
     private ComplaintRegistrationServiceImpl serviceImpl;
     @Autowired
     private ComplaintInvestigationServiceImpl investigationService;
+    @Autowired
+    private ComplaintDownloadService downloadService;
 
     @PostMapping("/save")
     public ResponseEntity<AbstractResponse> save(
@@ -83,6 +86,17 @@ public class ComplaintRegistrationController {
         return new ResponseBuilder()
                 .withData(serviceImpl.getComplaint(id))
                 .build();
+    }
+
+    /**
+     * Downloads the complaint PDF and every image, video, and document.
+     *
+     * @param id complaint registration id
+     * @return ZIP file
+     */
+    @GetMapping("/download/{id}")
+    public ResponseEntity<byte[]> download(@PathVariable Long id) {
+        return downloadService.download(id);
     }
 
     @DeleteMapping("/delete/{id}")
@@ -139,6 +153,21 @@ public class ComplaintRegistrationController {
                                 id,
                                 request.getInvestigationDate(),
                                 request.getInvestigationRemarks()))
+                .build();
+    }
+
+    /**
+     * Sends the uploaded investigation report to the admin.
+     *
+     * @param id complaint registration id
+     * @return updated investigation details
+     */
+    @PatchMapping("/send-to-admin/{id}")
+    public ResponseEntity<AbstractResponse> sendToAdmin(
+            @PathVariable Long id) {
+
+        return new ResponseBuilder()
+                .withData(investigationService.sendToAdmin(id))
                 .build();
     }
     // ============================================

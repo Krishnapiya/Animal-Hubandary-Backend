@@ -51,7 +51,8 @@ public class DogBreederRegistrationApplicationController
     private static final String ADMIN_OR_CVO_AUTHORITY =
             "hasAnyAuthority("
                     + "'ADMIN', 'ROLE_ADMIN', "
-                    + "'CVO', 'ROLE_CVO'"
+                    + "'CVO', 'ROLE_CVO', "
+                    + "'DISTRICT_OFFICER', 'ROLE_DISTRICT_OFFICER'"
                     + ")";
 
     @Autowired
@@ -160,19 +161,7 @@ public class DogBreederRegistrationApplicationController
         Map<String, Object> applicationData =
                 serviceImpl.getPreview(applicationId);
 
-        byte[] zipBytes =
-                pdfService.generateApplicationZip(
-                        applicationId,
-                        applicationData);
-
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType("application/zip"))
-                .header(
-                        HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"dog-breeder-application-"
-                                + applicationId
-                                + ".zip\"")
-                .body(zipBytes);
+        return pdfService.downloadApplication(applicationId, applicationData);
     }
     /**
      * Admin and CVO application preview.
@@ -270,6 +259,21 @@ public class DogBreederRegistrationApplicationController
                 .withData(serviceImpl.submitApplication(applicationId))
                 .build();
     }
+    @GetMapping("/my-applications/download/{applicationId}")
+    public ResponseEntity<byte[]> downloadMyApplication(
+            @PathVariable Long applicationId,
+            @AuthenticationPrincipal Jwt jwt) {
+
+        serviceImpl.assertApplicantOwnsApplication(
+                applicationId,
+                jwt.getSubject());
+
+        Map<String, Object> applicationData =
+                serviceImpl.getPreview(applicationId);
+
+        return pdfService.downloadApplication(applicationId, applicationData);
+    }
+
     @GetMapping("/my-applications")
     public ResponseEntity<AbstractResponse> myApplications(
             @AuthenticationPrincipal Jwt jwt) {

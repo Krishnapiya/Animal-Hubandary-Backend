@@ -541,7 +541,7 @@ public class PetShopRegistrationApplicationServiceImpl
     }
     
     @Transactional
-    public PetShopRegistrationApplicationDto rejectApplication(Long id) {
+    public PetShopRegistrationApplicationDto rejectApplication(Long id, String remarks) {
 
         PetShopRegistrationApplication application =
                 repository.findById(id)
@@ -550,6 +550,14 @@ public class PetShopRegistrationApplicationServiceImpl
                                         HttpStatus.NOT_FOUND,
                                         "Application not found"));
         
+        String rejectionReason = remarks == null ? "" : remarks.trim();
+
+        if (rejectionReason.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Reason for rejection is required");
+        }
+
         ApplicationStatus fromStatus = application.getStatus() == null
                 ? null
                 : ApplicationStatus.valueOf(
@@ -569,7 +577,7 @@ public class PetShopRegistrationApplicationServiceImpl
                 fromStatus,
                 ApplicationStatus.APPLICATION_REJECTED,
                 "SYSTEM",
-                "Application rejected",
+                rejectionReason,
                 "REJECT");
 
         notificationService.createNotification(
@@ -577,7 +585,8 @@ public class PetShopRegistrationApplicationServiceImpl
                 "PET_SHOP",
                 application.getId(),
                 "Application Rejected",
-                "Your Pet Shop registration application has been rejected.",
+                "Your Pet Shop registration application has been rejected.\n\nReason for rejection: "
+                        + rejectionReason,
                 "ERROR");
 
         return application.toDTO();

@@ -14,6 +14,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.UrlResource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.keltron.dogbreeder.dto.DogBreederRegistrationInspectionDto;
@@ -176,6 +182,40 @@ public class DogBreederRegistrationInspectionServiceImpl {
                                 "Inspection not found."
                         )
                 );
+    }
+
+    @Transactional(readOnly = true)
+    public ResponseEntity<Resource> viewInspectionReport(Long applicationId) throws IOException {
+        DogBreederRegistrationInspection inspection = repository
+                .findTopByApplication_IdOrderByIdDesc(applicationId)
+                .orElseThrow(() -> new RuntimeException("Inspection not found."));
+
+        if (inspection.getInspectionReport() == null
+                || inspection.getInspectionReport().isBlank()) {
+            throw new RuntimeException("Inspection report not found.");
+        }
+
+        Path filePath = Paths.get(inspection.getInspectionReport());
+
+        if (!Files.exists(filePath) || !Files.isReadable(filePath)) {
+            throw new RuntimeException("Inspection report file not found.");
+        }
+
+        Resource resource = new UrlResource(filePath.toUri());
+        String contentType = Files.probeContentType(filePath);
+
+        if (contentType == null || contentType.isBlank()) {
+            contentType = "application/octet-stream";
+        }
+
+        String fileName = filePath.getFileName().toString();
+
+        return ResponseEntity.ok()
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.inline().filename(fileName).build().toString())
+                .contentType(MediaType.parseMediaType(contentType))
+                .body(resource);
     }
 
     /**

@@ -469,6 +469,33 @@ public class DogBreederRegistrationApplicationServiceImpl
         return applications.stream().map(this::mapToDto).toList();
     }
 
+    /**
+     * Allows the applicant to download only their own dog breeder application.
+     */
+    @Transactional(readOnly = true)
+    public void assertApplicantOwnsApplication(Long applicationId, String username) {
+        Users user = usersRepository.findByUsername(username)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "User not found"));
+
+        DogBreederRegistrationApplication application = getDogBreederApplication(applicationId);
+
+        boolean isAdmin = user.getRole() != null
+                && "ADMIN".equalsIgnoreCase(user.getRole().getRoleName());
+
+        if (isAdmin) {
+            return;
+        }
+
+        if (application.getApplicantUserId() == null
+                || !application.getApplicantUserId().equals(user.getId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "You can download only your own application");
+        }
+    }
+
     private DogBreederRegistrationApplication getDogBreederApplication(Long applicationId) {
         if (applicationId == null) {
             throw new IllegalArgumentException("Application ID is required");

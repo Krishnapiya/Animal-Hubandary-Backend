@@ -20,6 +20,12 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import org.springframework.beans.factory.annotation.Value;
 
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.UrlResource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MultipartFile;
 import com.keltron.utility.constants.ApplicationStatus;
 import java.time.format.DateTimeFormatter;
@@ -49,7 +55,11 @@ public class RegistrationInspectionServiceImpl {
 	 */
 	public RegistrationInspection save(RegistrationInspectionDto dto) {
 
-		RegistrationInspection inspection = new RegistrationInspection();
+		RegistrationInspection inspection = repository
+				.findTopByApplication_IdOrderByIdDesc(dto.getApplicationId())
+				.filter(existing -> existing.getRecommendation() == null
+						|| existing.getRecommendation().isBlank())
+				.orElseGet(RegistrationInspection::new);
 
 		inspection.copyFromDTO(dto);
 
@@ -131,9 +141,43 @@ public class RegistrationInspectionServiceImpl {
 	 * Get Inspection By Application
 	 */
 	@Transactional(readOnly = true)
-	public RegistrationInspection getByApplication(Long applicationId) {
+	public RegistrationInspectionDto getByApplication(Long applicationId) {
 
-		return repository.findByApplication_Id(applicationId).orElse(null);
+		return repository.findTopByApplication_IdOrderByIdDesc(applicationId)
+				.map(RegistrationInspection::toDTO)
+				.orElse(null);
+	}
+
+	@Transactional(readOnly = true)
+	public ResponseEntity<Resource> viewInspectionReport(Long applicationId) throws IOException {
+
+		RegistrationInspection inspection = repository.findTopByApplication_IdOrderByIdDesc(applicationId)
+				.orElseThrow(() -> new RuntimeException("Inspection not found."));
+
+		if (inspection.getInspectionReport() == null || inspection.getInspectionReport().isBlank()) {
+			throw new RuntimeException("Inspection report not found.");
+		}
+
+		Path filePath = Paths.get(inspection.getInspectionReport());
+
+		if (!Files.exists(filePath) || !Files.isReadable(filePath)) {
+			throw new RuntimeException("Inspection report file not found.");
+		}
+
+		Resource resource = new UrlResource(filePath.toUri());
+		String contentType = Files.probeContentType(filePath);
+
+		if (contentType == null || contentType.isBlank()) {
+			contentType = "application/octet-stream";
+		}
+
+		String fileName = filePath.getFileName().toString();
+
+		return ResponseEntity.ok()
+				.header(HttpHeaders.CONTENT_DISPOSITION,
+						ContentDisposition.inline().filename(fileName).build().toString())
+				.contentType(MediaType.parseMediaType(contentType))
+				.body(resource);
 	}
 
 	/**
@@ -161,7 +205,8 @@ public class RegistrationInspectionServiceImpl {
 	public RegistrationInspection uploadInspectionReport(Long applicationId, MultipartFile reportFile, String remarks,
 			String recommendation) {
 
-		RegistrationInspection inspection = repository.findByApplication_Id(applicationId)
+		RegistrationInspection inspection = repository
+				.findTopByApplication_IdOrderByIdDesc(applicationId)
 				.orElseThrow(() -> new RuntimeException("Inspection not found."));
 
 		try {
@@ -203,10 +248,16 @@ public class RegistrationInspectionServiceImpl {
 		application.setStatus(applicationStatus);
 
 		applicationRepository.save(application);
+		boolean approved = recommendation.equalsIgnoreCase("APPROVED");
+		String historyRemarks = approved
+				? "Application verified by CVO"
+				: (remarks != null && !remarks.isBlank()
+						? remarks
+						: "Application rejected by CVO");
+
 		historyService.logStatusChange(application.getId(), fromStatus, ApplicationStatus.valueOf(statusCode), "SYSTEM",
-				recommendation.equalsIgnoreCase("APPROVED") ? "Application verified by CVO"
-						: "Application rejected by CVO",
-				recommendation.equalsIgnoreCase("APPROVED") ? "VERIFY" : "REJECT");
+				historyRemarks,
+				approved ? "VERIFY" : "REJECT");
 
 		return repository.save(inspection);
 	}

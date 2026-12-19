@@ -13,7 +13,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.core.io.Resource;
 import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
 
 import com.keltron.dogbreeder.dto.DogBreederRegistrationInspectionDto;
 import com.keltron.dogbreeder.services.impl.DogBreederRegistrationInspectionServiceImpl;
@@ -141,6 +143,13 @@ public class DogBreederRegistrationInspectionController extends AbstractControll
     /**
      * Upload Inspection Report
      */
+    @GetMapping("/report/{applicationId}")
+    public ResponseEntity<Resource> viewInspectionReport(
+            @PathVariable Long applicationId) throws IOException {
+
+        return serviceImpl.viewInspectionReport(applicationId);
+    }
+
     @PostMapping("/upload-report")
     public ResponseEntity<AbstractResponse> uploadInspectionReport(
             @RequestParam("applicationId") Long applicationId,

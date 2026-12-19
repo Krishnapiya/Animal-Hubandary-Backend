@@ -7,6 +7,8 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -42,15 +44,39 @@ public class ComplaintInvestigationServiceImpl
     @Autowired
     private ComplaintRegistrationStatusHistoryServiceImpl historyService;
 
-    // =========================================================
-    // SCHEDULE INVESTIGATION
-    // =========================================================
+    @Autowired
+    private ComplaintRegistrationServiceImpl complaintRegistrationService;
 
+    private static final long MAX_REPORT_BYTES = 10L * 1024L * 1024L;
+
+    private static final Set<String> ALLOWED_REPORT_EXTENSIONS = Set.of(
+            "pdf",
+            "png",
+            "jpg",
+            "jpeg",
+            "doc",
+            "docx"
+    );
+
+    /**
+     * Schedules or updates the inspection for a forwarded complaint.
+     *
+     * @param complaintId complaint registration id
+     * @param investigationDate date of the inspection
+     * @param investigationRemarks remarks for the officer
+     * @return saved investigation details
+     */
     @Transactional
     public ComplaintInvestigationDto scheduleInvestigation(
             Long complaintId,
             LocalDate investigationDate,
             String investigationRemarks) {
+
+        if (investigationDate == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Inspection date is required");
+        }
 
         ComplaintRegistration complaint =
                 complaintRepository.findById(complaintId)
@@ -59,8 +85,16 @@ public class ComplaintInvestigationServiceImpl
                                         HttpStatus.NOT_FOUND,
                                         "Complaint not found"));
 
+        requireStatus(
+                complaint,
+                GrievanceApplicationStatus.FORWARDED_TO_CVO.name(),
+                GrievanceApplicationStatus.UNDER_REVIEW.name(),
+                GrievanceApplicationStatus.INVESTIGATION_SCHEDULED.name(),
+                GrievanceApplicationStatus.INSPECTION_SCHEDULED.name());
+
         ComplaintInvestigation investigation =
-                new ComplaintInvestigation();
+                repository.findByComplaint_Id(complaintId)
+                        .orElseGet(ComplaintInvestigation::new);
 
         investigation.setComplaint(complaint);
 
@@ -105,10 +139,16 @@ public class ComplaintInvestigationServiceImpl
         return savedInvestigation.toDTO();
     }
 
-    // =========================================================
-    // UPLOAD INVESTIGATION REPORT
-    // =========================================================
-
+    /**
+     * Stores the investigation report and marks the complaint ready to send.
+     *
+     * @param complaintId complaint registration id
+     * @param reportFile report file
+     * @param remarks officer remarks
+     * @param recommendation optional recommendation text
+     * @return saved investigation details
+     * @throws IOException when the file cannot be stored
+     */
     @Transactional
     public ComplaintInvestigationDto uploadInvestigationReport(
             Long complaintId,
@@ -128,17 +168,17 @@ public class ComplaintInvestigationServiceImpl
                                         HttpStatus.NOT_FOUND,
                                         "Investigation not found"));
 
+        requireStatus(
+                investigation.getComplaint(),
+                GrievanceApplicationStatus.INVESTIGATION_SCHEDULED.name(),
+                GrievanceApplicationStatus.INSPECTION_SCHEDULED.name(),
+                GrievanceApplicationStatus.ACTION_TAKEN.name());
+
         // -----------------------------------------------------
         // 2. Validate file
         // -----------------------------------------------------
 
-        if (reportFile == null
-                || reportFile.isEmpty()) {
-
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Investigation report file is required");
-        }
+        validateReportFile(reportFile);
 
         // -----------------------------------------------------
         // 3. Create upload directory
@@ -217,31 +257,11 @@ public class ComplaintInvestigationServiceImpl
                 recommendation);
 
         // -----------------------------------------------------
-        // 9. Change complaint status based on recommendation
+        // 9. Report is stored. Admin approval happens after send.
         // -----------------------------------------------------
 
-        String statusCode;
-
-        if ("VERIFY".equalsIgnoreCase(recommendation)) {
-
-            statusCode =
-                    GrievanceApplicationStatus
-                            .VERIFIED_BY_CVO
-                            .name();
-
-        } else if ("REJECT".equalsIgnoreCase(recommendation)) {
-
-            statusCode =
-                    GrievanceApplicationStatus
-                            .REJECTED_BY_CVO
-                            .name();
-
-        } else {
-
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Invalid recommendation. Expected VERIFY or REJECT");
-        }
+        String statusCode =
+                GrievanceApplicationStatus.ACTION_TAKEN.name();
 
         ApplicationStatusMaster status =
                 statusRepository.findByStatusCode(statusCode)
@@ -282,6 +302,124 @@ public class ComplaintInvestigationServiceImpl
         return savedInvestigation.toDTO();
     }
 
+    /**
+     * Sends the uploaded investigation report to the admin for approval.
+     *
+     * @param complaintId complaint registration id
+     * @return updated investigation details
+     */
+    @Transactional
+    public ComplaintInvestigationDto sendToAdmin(Long complaintId) {
+
+        ComplaintInvestigation investigation =
+                repository.findByComplaint_Id(complaintId)
+                        .orElseThrow(() ->
+                                new ResponseStatusException(
+                                        HttpStatus.NOT_FOUND,
+                                        "Upload the investigation report before sending"));
+
+        if (investigation.getInvestigationReportPath() == null
+                || investigation.getInvestigationReportPath().isBlank()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Upload the investigation report before sending");
+        }
+
+        ComplaintRegistration complaint =
+                investigation.getComplaint();
+
+        requireStatus(
+                complaint,
+                GrievanceApplicationStatus.ACTION_TAKEN.name());
+
+        ApplicationStatusMaster fromStatus =
+                complaint.getStatus();
+
+        ApplicationStatusMaster toStatus =
+                statusRepository.findByStatusCode(
+                        GrievanceApplicationStatus.VERIFIED_BY_CVO.name())
+                        .orElseThrow(() ->
+                                new ResponseStatusException(
+                                        HttpStatus.NOT_FOUND,
+                                        "Status VERIFIED_BY_CVO not found"));
+
+        complaint.setStatus(toStatus);
+        complaintRepository.save(complaint);
+
+        historyService.logStatusChange(
+                complaint.getId(),
+                fromStatus != null
+                        ? fromStatus.getStatusCode()
+                        : null,
+                toStatus.getStatusCode(),
+                null,
+                investigation.getReportRemarks(),
+                toStatus.getStatusCode());
+
+        return investigation.toDTO();
+    }
+
+    /**
+     * Rejects a complaint whose current status is not in the allowed set.
+     *
+     * @param complaint complaint registration
+     * @param allowedStatusCodes statuses that may continue
+     */
+    private void requireStatus(
+            ComplaintRegistration complaint,
+            String... allowedStatusCodes) {
+
+        String current = complaint.getStatus() == null
+                ? ""
+                : complaint.getStatus().getStatusCode();
+
+        for (String allowedStatusCode : allowedStatusCodes) {
+            if (allowedStatusCode.equalsIgnoreCase(current)) {
+                return;
+            }
+        }
+
+        throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "This action is not allowed for the current complaint status");
+    }
+
+    /**
+     * Checks that the report is a supported document and within the size limit.
+     *
+     * @param reportFile uploaded report
+     */
+    private void validateReportFile(MultipartFile reportFile) {
+
+        if (reportFile == null || reportFile.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Investigation report file is required");
+        }
+
+        if (reportFile.getSize() > MAX_REPORT_BYTES) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Investigation report must be 10 MB or smaller");
+        }
+
+        String originalFileName = reportFile.getOriginalFilename();
+        String fileName = originalFileName == null
+                ? ""
+                : Paths.get(originalFileName).getFileName().toString();
+        int dotIndex = fileName.lastIndexOf('.');
+        String extension = dotIndex < 0
+                ? ""
+                : fileName.substring(dotIndex + 1).toLowerCase(Locale.ROOT);
+
+        if (!ALLOWED_REPORT_EXTENSIONS.contains(extension)) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Report must be a PDF, image, or Word document");
+        }
+    }
+
     // =========================================================
     // VIEW
     // =========================================================
@@ -307,6 +445,8 @@ public class ComplaintInvestigationServiceImpl
     @Transactional(readOnly = true)
     public ComplaintInvestigationDto getByComplaint(
             Long complaintId) {
+
+        complaintRegistrationService.assertCitizenOwnsComplaint(complaintId);
 
         ComplaintInvestigation investigation =
                 repository.findByComplaint_Id(complaintId)

@@ -65,10 +65,10 @@ public class ComplaintInvestigationController {
             @RequestParam("reportFile")
             MultipartFile reportFile,
 
-            @RequestParam("remarks")
+            @RequestParam(value = "remarks", required = false)
             String remarks,
 
-            @RequestParam("recommendation")
+            @RequestParam(value = "recommendation", required = false)
             String recommendation)
             throws IOException {
 

@@ -22,7 +22,9 @@ import com.keltron.utility.web.controller.abs.AbstractController;
 
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.core.io.Resource;
 import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
 @RestController
 @RequestMapping("petshop/auth/registration-inspection")
 public class RegistrationInspectionController extends AbstractController {
@@ -131,6 +133,13 @@ public class RegistrationInspectionController extends AbstractController {
                         serviceImpl.delete(id))
                 .build();
     }
+    @GetMapping("/report/{applicationId}")
+    public ResponseEntity<Resource> viewInspectionReport(
+            @PathVariable Long applicationId) throws IOException {
+
+        return serviceImpl.viewInspectionReport(applicationId);
+    }
+
     @PostMapping("/upload-report")
     public ResponseEntity<AbstractResponse> uploadInspectionReport(
             @RequestParam("applicationId") Long applicationId,

@@ -254,10 +254,14 @@ public class PetShopRegistrationApplicationController
     }
 
     @PostMapping("/reject/{id}")
-    public ResponseEntity<AbstractResponse> reject(@PathVariable Long id) {
+    public ResponseEntity<AbstractResponse> reject(
+            @PathVariable Long id,
+            @RequestBody java.util.Map<String, String> body) {
+
+        String remarks = body == null ? null : body.get("remarks");
 
         return new ResponseBuilder()
-                .withData(serviceImpl.rejectApplication(id))
+                .withData(serviceImpl.rejectApplication(id, remarks))
                 .build();
     }
     

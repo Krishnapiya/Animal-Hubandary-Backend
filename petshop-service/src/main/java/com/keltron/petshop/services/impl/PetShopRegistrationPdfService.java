@@ -54,11 +54,11 @@ public class PetShopRegistrationPdfService {
     private static final Font NORMAL_FONT =
             FontFactory.getFont(FontFactory.HELVETICA, 10);
 
+    private static final Long SIGNATURE_DOCUMENT_TYPE_ID = 9L;
+
     private static final String[] SIGNATURE_TYPE_CODES = {
             "APPLICANT_SIGNATURE",
-            "SIGNATURE",
-            "ID_PROOF",
-            "FACILITY_PHOTO"
+            "SIGNATURE"
     };
 
     @Value("${petshop.document.upload-root:}")
@@ -374,7 +374,7 @@ public class PetShopRegistrationPdfService {
                 NORMAL_FONT);
         addBlank(document);
 
-        addSignatureBlock(document, dto, applicationId);
+        addSignatureBlock(document, applicationId);
 
         document.newPage();
 
@@ -501,7 +501,7 @@ public class PetShopRegistrationPdfService {
             int index = 1;
             for (PetShopApplicationDocumentDto doc : documents) {
                 documentTable.addCell(normalCell(String.valueOf(index++)));
-                documentTable.addCell(normalCell(doc.getDocumentTypeName()));
+                documentTable.addCell(normalCell(documentTypeLabel(doc)));
                 documentTable.addCell(normalCell(doc.getFileName()));
             }
         } else {
@@ -518,7 +518,6 @@ public class PetShopRegistrationPdfService {
 
     private void addSignatureBlock(
             Document document,
-            PetShopRegistrationViewDto dto,
             Long applicationId) throws Exception {
 
         PdfPTable signTable = new PdfPTable(2);
@@ -536,28 +535,57 @@ public class PetShopRegistrationPdfService {
         rightCell.setBorder(PdfPCell.NO_BORDER);
         rightCell.setHorizontalAlignment(Element.ALIGN_RIGHT);
 
-        Optional<Path> signaturePath = findSignatureFilePath(dto, applicationId);
+        Optional<Path> signaturePath = findSignatureFilePath(applicationId);
         if (signaturePath.isPresent() && Files.exists(signaturePath.get())) {
             Image image = Image.getInstance(signaturePath.get().toAbsolutePath().toString());
             image.scaleToFit(140, 60);
             rightCell.addElement(image);
         } else {
-            rightCell.addElement(
-                    new Paragraph(value(dto.getOwnerName()), NORMAL_FONT));
+            rightCell.addElement(new Paragraph("", NORMAL_FONT));
         }
 
         signTable.addCell(rightCell);
         document.add(signTable);
     }
 
-    private Optional<Path> findSignatureFilePath(
-            PetShopRegistrationViewDto dto,
-            Long applicationId) {
+    private String documentTypeLabel(PetShopApplicationDocumentDto document) {
+        String typeName = value(document.getDocumentTypeName());
 
-        Optional<PetShopApplicationDocumentDto> fromDto =
-                findSignatureDocument(dto.getSupportingDocuments());
-        if (fromDto.isPresent()) {
-            return Optional.of(resolveDocumentPath(fromDto.get().getFilePath()));
+        if (!"-".equals(typeName)) {
+            return typeName;
+        }
+
+        Long typeId = document.getDocumentTypeId();
+
+        if (typeId == null) {
+            return "-";
+        }
+
+        return switch (typeId.intValue()) {
+            case 1 -> "Identity Proof";
+            case 2 -> "Address Proof";
+            case 3 -> "Shop Photograph";
+            case 4 -> "Infrastructure Photograph";
+            case 5 -> "Affidavit";
+            case 9 -> "Applicant Signature";
+            default -> "-";
+        };
+    }
+
+    private Optional<Path> findSignatureFilePath(Long applicationId) {
+
+        List<PetShopApplicationDocument> documents =
+                documentRepository.findByApplication_Id(applicationId);
+
+        for (PetShopApplicationDocument document : documents) {
+            if (!isSignatureDocument(document) || !isImageDocument(document)) {
+                continue;
+            }
+
+            Path resolved = resolveExistingDocumentPath(document.getFilePath());
+            if (resolved != null) {
+                return Optional.of(resolved);
+            }
         }
 
         for (String code : SIGNATURE_TYPE_CODES) {
@@ -566,10 +594,10 @@ public class PetShopRegistrationPdfService {
                             applicationId,
                             code);
             if (document.isPresent()
-                    && document.get().getFilePath() != null
-                    && !document.get().getFilePath().isBlank()) {
-                Path resolved = resolveDocumentPath(document.get().getFilePath());
-                if (Files.exists(resolved)) {
+                    && isImageDocument(document.get())) {
+                Path resolved = resolveExistingDocumentPath(
+                        document.get().getFilePath());
+                if (resolved != null) {
                     return Optional.of(resolved);
                 }
             }
@@ -578,37 +606,41 @@ public class PetShopRegistrationPdfService {
         return Optional.empty();
     }
 
-    private Optional<PetShopApplicationDocumentDto> findSignatureDocument(
-            List<PetShopApplicationDocumentDto> documents) {
-
-        if (documents == null || documents.isEmpty()) {
-            return Optional.empty();
+    private boolean isSignatureDocument(PetShopApplicationDocument document) {
+        if (document.getDocumentType() == null) {
+            return false;
         }
 
-        for (PetShopApplicationDocumentDto document : documents) {
-            String typeName = value(document.getDocumentTypeName()).toLowerCase(Locale.ROOT);
-            String mimeType = value(document.getMimeType()).toLowerCase(Locale.ROOT);
-            if (typeName.contains("signature")
-                    || mimeType.startsWith("image/")) {
-                return Optional.of(document);
-            }
+        if (SIGNATURE_DOCUMENT_TYPE_ID.equals(document.getDocumentType().getId())) {
+            return true;
         }
 
-        return Optional.empty();
+        String typeName = value(document.getDocumentType().getName())
+                .toLowerCase(Locale.ROOT);
+        String typeCode = value(document.getDocumentType().getCode())
+                .toLowerCase(Locale.ROOT);
+
+        return typeName.contains("signature") || typeCode.contains("signature");
     }
 
-    private Path resolveDocumentPath(String relativeFilePath) {
-        Path existing = resolveExistingDocumentPath(relativeFilePath);
-        if (existing != null) {
-            return existing;
+    private boolean isImageDocument(PetShopApplicationDocument document) {
+        String mimeType = value(document.getMimeType()).toLowerCase(Locale.ROOT);
+
+        if (mimeType.startsWith("image/")) {
+            return true;
         }
 
-        String normalizedPath = relativeFilePath.replace("\\", "/");
-        if (normalizedPath.startsWith("/")) {
-            return Paths.get(normalizedPath).normalize();
-        }
+        return isImageFile(value(document.getFilePath()))
+                || isImageFile(value(document.getFileName()));
+    }
 
-        return getUploadRootPath().resolve(normalizedPath).normalize();
+    private boolean isImageFile(String filePath) {
+        String lower = filePath.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".png")
+                || lower.endsWith(".jpg")
+                || lower.endsWith(".jpeg")
+                || lower.endsWith(".gif")
+                || lower.endsWith(".webp");
     }
 
     /**
@@ -639,17 +671,6 @@ public class PetShopRegistrationPdfService {
         }
 
         return null;
-    }
-
-    private Path getUploadRootPath() {
-        List<Path> roots = getCandidateUploadRoots();
-        return roots.isEmpty()
-                ? Paths.get(
-                        System.getProperty("user.home"),
-                        "Documents",
-                        "uploads",
-                        "documents")
-                : roots.get(0);
     }
 
     private List<Path> getCandidateUploadRoots() {

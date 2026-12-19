@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -53,11 +54,11 @@ public class DogBreederRegistrationApplicationPdfService {
     private static final Font NORMAL_FONT =
             FontFactory.getFont(FontFactory.HELVETICA, 10);
 
+    private static final Long SIGNATURE_DOCUMENT_TYPE_ID = 14L;
+
     private static final String[] SIGNATURE_TYPE_CODES = {
             "APPLICANT_SIGNATURE",
-            "SIGNATURE",
-            "ID_PROOF",
-            "FACILITY_PHOTO"
+            "SIGNATURE"
     };
 
     @Value("${dogbreeder.document.upload-root:}")
@@ -90,9 +91,10 @@ public class DogBreederRegistrationApplicationPdfService {
     @Transactional(readOnly = true)
     public byte[] generateApplicationZip(Long applicationId, Map<String, Object> applicationData) {
         try {
-            byte[] pdfBytes = buildApplicationPdf(applicationData, applicationId);
+            Map<String, Object> flat = flattenPreview(applicationData);
+            byte[] pdfBytes = buildApplicationPdf(flat, applicationId);
 
-            String appNo = value(applicationData.get("applicationNumber"));
+            String appNo = value(flat.get("applicationNumber"));
             String pdfFileName = !appNo.equals("-")
                     ? appNo + ".pdf"
                     : "DogBreederApplication-" + applicationId + ".pdf";
@@ -147,10 +149,11 @@ public class DogBreederRegistrationApplicationPdfService {
      * Builds download response with ZIP content containing PDF + attachments.
      */
     @Transactional(readOnly = true)
-    public ResponseEntity<byte[]> downloadApplication(Long applicationId, Map<String, Object> applicationData) throws Exception {
-        byte[] zipBytes = generateApplicationZip(applicationId, applicationData);
+    public ResponseEntity<byte[]> downloadApplication(Long applicationId, Map<String, Object> applicationData) {
+        Map<String, Object> flat = flattenPreview(applicationData);
+        byte[] zipBytes = generateApplicationZip(applicationId, flat);
 
-        String appNo = value(applicationData.get("applicationNumber"));
+        String appNo = value(flat.get("applicationNumber"));
         String fileName = !appNo.equals("-")
                 ? appNo + ".zip"
                 : "DogBreederApplication-" + applicationId + ".zip";
@@ -167,98 +170,280 @@ public class DogBreederRegistrationApplicationPdfService {
                 .body(zipBytes);
     }
 
-    private byte[] buildApplicationPdf(Map<String, Object> data, Long applicationId) throws Exception {
+    /**
+     * Copies nested preview sections onto the map the form PDF reads.
+     *
+     * @param data preview payload from the application service
+     * @return flat field map used by the PDF layout
+     */
+    private Map<String, Object> flattenPreview(Map<String, Object> data) {
+        Map<String, Object> flat = new HashMap<>();
+        if (data != null) {
+            flat.putAll(data);
+            copyScalars(flat, data.get("registrationDetails"));
+            copyScalars(flat, data.get("breederDetails"));
+        }
+
+        Map<String, Object> facility = asMap(data == null ? null : data.get("facilityDetails"));
+        Map<String, Object> declaration = asMap(data == null ? null : data.get("declarationDetails"));
+
+        if (facility != null) {
+            flat.put("infrastructureDetails", joinLines(
+                    text(facility.get("accommodationInfrastructure")),
+                    labeled("Working hours", facility.get("workingHours")),
+                    labeled("Holiday", facility.get("holiday")),
+                    labeled("Ventilation", availability(
+                            facility.get("ventilationAvailable"),
+                            facility.get("ventilationArrangement"))),
+                    labeled("Lighting", availability(
+                            facility.get("lightingAvailable"),
+                            facility.get("lightingArrangement"))),
+                    labeled("Heating or cooling", availability(
+                            facility.get("heatingCoolingAvailable"),
+                            facility.get("heatingCoolingArrangement"))),
+                    labeled("Food storage", availability(
+                            facility.get("foodStorageAvailable"),
+                            facility.get("foodStorageArrangement"))),
+                    labeled("Cages and enclosures", facility.get("cageEnclosureDetails"))
+            ));
+            flat.put("veterinarySupportDetails", availability(
+                    facility.get("veterinarySupportAvailable"),
+                    facility.get("veterinarySupportArrangement")));
+            flat.put("sanitationWasteDetails", joinLines(
+                    availability(
+                            facility.get("cleanlinessWasteAvailable"),
+                            facility.get("cleanlinessWasteArrangement")),
+                    availability(
+                            facility.get("deadAnimalDisposalAvailable"),
+                            facility.get("deadAnimalDisposalArrangement"))
+            ));
+        }
+
+        if (declaration != null) {
+            flat.put("declarationPlace", declaration.get("declarationPlace"));
+            flat.put("declarationDate", declaration.get("declarationDate"));
+            flat.put("affidavitDeponentName", declaration.get("applicantName"));
+        }
+
+        if (flat.get("establishmentName") == null) {
+            flat.put("establishmentName", flat.get("breederName"));
+        }
+
+        List<Map<String, Object>> breeds = extractList(
+                data == null ? null : data.get("breedDetails"));
+        if (!breeds.isEmpty()) {
+            List<Map<String, Object>> dogs = new ArrayList<>();
+            for (Map<String, Object> breed : breeds) {
+                Map<String, Object> dog = new HashMap<>();
+                dog.put("breed", breed.get("breedName"));
+                dog.put("gender", breed.get("gender"));
+                dog.put("age", breed.get("ageDescription"));
+                dog.put("dogCount", breed.get("dogCount"));
+                dog.put("remarks", breed.get("dogCount") == null
+                        ? ""
+                        : "Count: " + breed.get("dogCount"));
+                dogs.add(dog);
+            }
+            flat.put("dogs", dogs);
+        }
+
+        if (flat.get("supportingDocuments") == null && data != null) {
+            flat.put("supportingDocuments", data.get("documentDetails"));
+        }
+
+        return flat;
+    }
+
+    private void copyScalars(Map<String, Object> target, Object source) {
+        Map<String, Object> map = asMap(source);
+        if (map == null) {
+            return;
+        }
+        for (Map.Entry<String, Object> entry : map.entrySet()) {
+            Object value = entry.getValue();
+            if (value == null || value instanceof Map || value instanceof List) {
+                continue;
+            }
+            target.putIfAbsent(entry.getKey(), value);
+        }
+    }
+
+    private Map<String, Object> asMap(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            Map<String, Object> result = objectMapper.convertValue(
+                    value,
+                    new TypeReference<Map<String, Object>>() {});
+            return result == null || result.isEmpty() ? null : result;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    private String text(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private String labeled(String label, Object value) {
+        String text = text(value);
+        if (text == null) {
+            return null;
+        }
+        return label + ": " + text;
+    }
+
+    private String availability(Object available, Object arrangement) {
+        String detail = text(arrangement);
+        if (Boolean.TRUE.equals(available)) {
+            return detail == null ? "Yes" : "Yes. " + detail;
+        }
+        if (Boolean.FALSE.equals(available)) {
+            return "No";
+        }
+        return detail;
+    }
+
+    private String joinLines(String... lines) {
+        StringBuilder builder = new StringBuilder();
+        for (String line : lines) {
+            if (line == null || line.isBlank()) {
+                continue;
+            }
+            if (builder.length() > 0) {
+                builder.append('\n');
+            }
+            builder.append(line);
+        }
+        return builder.toString();
+    }
+
+    private byte[] buildApplicationPdf(Map<String, Object> source, Long applicationId) throws Exception {
+        Map<String, Object> data = flattenPreview(source);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document document = new Document(PageSize.A4, 40, 40, 40, 40);
 
         PdfWriter writer = PdfWriter.getInstance(document, out);
-        // Optional: Attach watermark event handler here if available
-        // writer.setPageEvent(new WatermarkPageEvent());
+        writer.setPageEvent(new WatermarkPageEvent());
 
         document.open();
 
-        // Header Section
         addCenter(document, "KERALA STATE ANIMAL WELFARE BOARD", TITLE_FONT);
         addCenter(document, "THE FIRST SCHEDULE", SUBTITLE_FONT);
-        addCenter(document, "FORM - I", SUBTITLE_FONT);
-        addCenter(document, "(See rules 4(2) and 5)", NORMAL_FONT);
-        addCenter(document, "APPLICATION FORM FOR DOG BREEDER REGISTRATION / RENEWAL", BOLD_FONT);
+        addCenter(document, "[rules 4(2) and 5(1)] FORM - I", NORMAL_FONT);
+        addBlank(document);
+        addCenter(
+                document,
+                "APPLICATION FOR REGISTRATION OF BREEDER IN RESPECT OF AN ESTABLISHMENT",
+                BOLD_FONT);
         addBlank(document);
 
-        // Address Section
         addText(document, "To,", NORMAL_FONT);
         addText(document,
-                "Member Secretary / Convenor\n"
-                        + "Kerala State Animal Welfare Board\n"
-                        + "O/o Director, Animal Husbandry Department\n"
-                        + "Vikas Bhavan, 6th Floor\n"
-                        + "Thiruvananthapuram - 695033\n"
-                        + "Email : sawbkerala@gmail.com",
+                "Member Secretary/Convenor\n"
+                        + "Kerala State Animal Welfare Board,\n"
+                        + "Directorate of Animal Husbandry, 6th Floor, Vikas Bhavan,\n"
+                        + "Thiruvananthapuram-33\n"
+                        + "email: sawbkerala@gmail.com",
                 NORMAL_FONT);
         addBlank(document);
 
-        addText(document, "Subject : Application for Grant / Renewal of Dog Breeder Licence", BOLD_FONT);
+        addText(document,
+                "Subject: Application for registration of breeder in respect of an establishment",
+                BOLD_FONT);
         addBlank(document);
 
         String ownerName = value(data.get("breederName"));
         String address = formatAddress(data);
-
-        String introduction = "Sir,\n\n"
-                + "I/We " + ownerName + " r/o " + address
-                + " with office address " + address
-                + " do hereby apply for registration to operate / continue operating a Dog Breeding Establishment, the particulars of which are set out below :-";
-
-        addText(document, introduction, NORMAL_FONT);
-        addBlank(document);
-
-        // Questionnaires
-        addQuestion(document, "1. Name and address of the Dog Breeding Establishment :", value(data.get("establishmentName")) + "\n" + address);
-        addQuestion(document, "2. Name and address of the Breeder / Owner :", ownerName + "\n" + address);
-        addQuestion(document, "3. Telephone Number (Mobile / Landline) :", value(data.get("contactMobile")));
-        addQuestion(document, "4. Infrastructure and Accommodation Details :", value(data.get("infrastructureDetails")));
-        addQuestion(document, "5. Veterinary Support Arrangement :", value(data.get("veterinarySupportDetails")));
-        addQuestion(document, "6. Sanitation, Waste & Excreta Disposal Arrangements :", value(data.get("sanitationWasteDetails")));
-
-        // Dog Details Table
-        Paragraph title = new Paragraph("7. Details of Dogs proposed to be bred / housed in the Establishment", BOLD_FONT);
-        title.setSpacingBefore(8);
-        title.setSpacingAfter(8);
-        document.add(title);
-
+        Map<String, Object> facility = asMap(data.get("facilityDetails"));
+        Map<String, Object> declaration = asMap(data.get("declarationDetails"));
         List<Map<String, Object>> dogsList = extractList(data.get("dogs"));
-        addDogTable(document, dogsList);
-        addBlank(document);
-
-        // Payment Info
-        addQuestion(document, "8. Details of Payment :", "Online Payment");
-
-        Paragraph bankTitle = new Paragraph("Bank Details", BOLD_FONT);
-        bankTitle.setSpacingBefore(10);
-        document.add(bankTitle);
 
         addText(document,
-                "Name of the Bank : Kerala Gramin Bank\n"
-                        + "Account Number : 40341111002087\n"
-                        + "IFSC Code : KLGB0040341\n"
-                        + "Branch : Main Branch, Trivandrum GPO",
+                "Sir, I/We " + ownerName
+                        + " r/o " + address
+                        + " with office address " + address
+                        + " do hereby apply for a registration as breeder in respect of the establishment "
+                        + value(data.get("establishmentName"))
+                        + " in accordance with the particulars set out below :-",
                 NORMAL_FONT);
         addBlank(document);
 
-        // Declaration
-        Paragraph declarationTitle = new Paragraph("DECLARATION", BOLD_FONT);
-        declarationTitle.setSpacingBefore(10);
-        document.add(declarationTitle);
+        addQuestion(document, "1) Name and address of the applicant (breeder):", ownerName + "\n" + address);
+        addQuestion(document, "2) Name and address of the establishment:", value(data.get("establishmentName")) + "\n" + address);
+        addQuestion(document, "3) Telephone number:", value(data.get("contactMobile")));
+        addQuestion(document, "4) Details of accommodation and infrastructure available at proposed establishment:",
+                facilityValue(facility, "accommodationInfrastructure"));
+        addQuestion(document, "5) Working hours and rest day, i.e. day on which establishment shall remain closed:",
+                joinLines(
+                        labeled("Working hours", facility == null ? null : facility.get("workingHours")),
+                        labeled("Rest day", facility == null ? null : facility.get("holiday"))));
+        addQuestion(document, "6) Ventilation arrangement:",
+                availability(
+                        facility == null ? null : facility.get("ventilationAvailable"),
+                        facility == null ? null : facility.get("ventilationArrangement")));
+        addQuestion(document, "7) Lighting arrangement:",
+                availability(
+                        facility == null ? null : facility.get("lightingAvailable"),
+                        facility == null ? null : facility.get("lightingArrangement")));
+        addQuestion(document, "8) Heating or cooling arrangement, and manner in which comfortable temperature will be maintained for all pet animals:",
+                availability(
+                        facility == null ? null : facility.get("heatingCoolingAvailable"),
+                        facility == null ? null : facility.get("heatingCoolingArrangement")));
+        addQuestion(document, "9) Arrangements for food storage:",
+                availability(
+                        facility == null ? null : facility.get("foodStorageAvailable"),
+                        facility == null ? null : facility.get("foodStorageArrangement")));
+        addQuestion(document, "10) Cleanliness, how proposed to be maintained, and arrangements for removal of animal excreta and waste:",
+                availability(
+                        facility == null ? null : facility.get("cleanlinessWasteAvailable"),
+                        facility == null ? null : facility.get("cleanlinessWasteArrangement")));
+        addQuestion(document, "11) Arrangement for disposal of animal that die:",
+                availability(
+                        facility == null ? null : facility.get("deadAnimalDisposalAvailable"),
+                        facility == null ? null : facility.get("deadAnimalDisposalArrangement")));
+        addQuestion(document, "12) Arrangement for medical and veterinary support:",
+                availability(
+                        facility == null ? null : facility.get("veterinarySupportAvailable"),
+                        facility == null ? null : facility.get("veterinarySupportArrangement")));
+        addQuestion(document, "13) Details of dogs proposed to be bred in the establishment:", dogSummary(dogsList));
+        addQuestion(document, "a) Breeds and number of dogs of each breed:", breedSummary(dogsList));
+        addQuestion(document, "b) Age of each of dog:", ageSummary(dogsList));
+        addQuestion(document, "c) Accommodation and number and size of cages and enclosures:",
+                facilityValue(facility, "cageEnclosureDetails"));
+        addQuestion(document, "14) Qualification and experience of the applicant (breeder) in respect of breeding:",
+                declaration == null ? "-" : value(declaration.get("qualificationExperience")));
+        addQuestion(document, "15) Details of cheque or demand draft number for payment of fee:", "Online Payment");
 
-        addText(document, "I/We do hereby declare that the information provided herein is accurate and true.", NORMAL_FONT);
+        Paragraph bankTitle = new Paragraph("Bank Details:", BOLD_FONT);
+        bankTitle.setSpacingBefore(8);
+        document.add(bankTitle);
+        addText(document,
+                "Name of the Bank: Kerala Gramin Bank\n"
+                        + "Account Number: 40341111002087\n"
+                        + "IFSC Code: KLGB0040341\n"
+                        + "Name of Branch: Main Branch, Trivandrum GPO (PO)\n"
+                        + "Thiruvananthapuram Dist, 695001",
+                NORMAL_FONT);
         addBlank(document);
 
-        addText(document, "Place : " + value(data.get("declarationPlace")), NORMAL_FONT);
-        addText(document, "Date : " + value(data.get("declarationDate")), NORMAL_FONT);
+        addText(document,
+                "I/We do hereby declare that the information provided by us is accurate and true.",
+                NORMAL_FONT);
         addBlank(document);
 
-        addSignatureBlock(document, data, applicationId);
+        addSignatureBlock(
+                document,
+                data,
+                applicationId,
+                value(declaration == null ? data.get("declarationPlace") : declaration.get("declarationPlace")),
+                value(declaration == null ? data.get("declarationDate") : declaration.get("declarationDate")));
 
-        // Page 2: Supporting Documents
         document.newPage();
 
         Paragraph documentTitle = new Paragraph("SUPPORTING DOCUMENTS", TITLE_FONT);
@@ -277,7 +462,7 @@ public class DogBreederRegistrationApplicationPdfService {
 
         Paragraph affidavit = new Paragraph(
                 "I " + value(data.get("affidavitDeponentName"))
-                        + " residing at " + address
+                        + " residing at " + formatAddress(data)
                         + " do hereby solemnly affirm and state as follows :-",
                 NORMAL_FONT);
         affidavit.setSpacingAfter(15);
@@ -366,32 +551,89 @@ public class DogBreederRegistrationApplicationPdfService {
         document.add(table);
     }
 
-    private void addSignatureBlock(Document document, Map<String, Object> data, Long applicationId) throws Exception {
-        PdfPTable signTable = new PdfPTable(2);
+    private String facilityValue(Map<String, Object> facility, String key) {
+        return facility == null ? "-" : value(facility.get(key));
+    }
+
+    private String dogSummary(List<Map<String, Object>> dogs) {
+        if (dogs == null || dogs.isEmpty()) {
+            return "-";
+        }
+        return dogs.size() + " breed record(s)";
+    }
+
+    private String breedSummary(List<Map<String, Object>> dogs) {
+        if (dogs == null || dogs.isEmpty()) {
+            return "-";
+        }
+        StringBuilder summary = new StringBuilder();
+        for (Map<String, Object> dog : dogs) {
+            if (summary.length() > 0) {
+                summary.append('\n');
+            }
+            summary.append(value(dog.get("breed")))
+                    .append(" - ")
+                    .append(value(dog.get("dogCount")))
+                    .append(" (")
+                    .append(value(dog.get("gender")))
+                    .append(")");
+        }
+        return summary.toString();
+    }
+
+    private String ageSummary(List<Map<String, Object>> dogs) {
+        if (dogs == null || dogs.isEmpty()) {
+            return "-";
+        }
+        StringBuilder summary = new StringBuilder();
+        for (Map<String, Object> dog : dogs) {
+            if (summary.length() > 0) {
+                summary.append('\n');
+            }
+            summary.append(value(dog.get("breed")))
+                    .append(": ")
+                    .append(value(dog.get("age")));
+        }
+        return summary.toString();
+    }
+
+    private void addSignatureBlock(
+            Document document,
+            Map<String, Object> data,
+            Long applicationId,
+            String place,
+            String date) throws Exception {
+
+        PdfPTable signTable = new PdfPTable(3);
         signTable.setWidthPercentage(100);
-        signTable.setWidths(new float[] {3, 2});
+        signTable.setWidths(new float[] {2, 2, 2});
         signTable.setKeepTogether(true);
 
-        PdfPCell leftCell = new PdfPCell(new Paragraph("", BOLD_FONT));
-        leftCell.setBorder(PdfPCell.NO_BORDER);
-        leftCell.setVerticalAlignment(Element.ALIGN_MIDDLE);
-        leftCell.setPaddingTop(20);
-        signTable.addCell(leftCell);
+        PdfPCell placeCell = new PdfPCell(new Paragraph("Place: " + place, NORMAL_FONT));
+        placeCell.setBorder(PdfPCell.NO_BORDER);
+        placeCell.setVerticalAlignment(Element.ALIGN_BOTTOM);
+        signTable.addCell(placeCell);
 
-        PdfPCell rightCell = new PdfPCell();
-        rightCell.setBorder(PdfPCell.NO_BORDER);
-        rightCell.setHorizontalAlignment(Element.ALIGN_RIGHT);
+        PdfPCell signatureCell = new PdfPCell();
+        signatureCell.setBorder(PdfPCell.NO_BORDER);
+        signatureCell.setHorizontalAlignment(Element.ALIGN_CENTER);
+        signatureCell.addElement(new Paragraph("Signature of Applicant", BOLD_FONT));
 
         Optional<Path> signaturePath = findSignatureFilePath(data, applicationId);
-        if (signaturePath.isPresent() && Files.exists(signaturePath.get())) {
+        if (signaturePath.isPresent()) {
             Image image = Image.getInstance(signaturePath.get().toAbsolutePath().toString());
             image.scaleToFit(140, 60);
-            rightCell.addElement(image);
-        } else {
-            rightCell.addElement(new Paragraph(value(data.get("breederName")), NORMAL_FONT));
+            signatureCell.addElement(image);
         }
 
-        signTable.addCell(rightCell);
+        signTable.addCell(signatureCell);
+
+        PdfPCell dateCell = new PdfPCell(new Paragraph("Date: " + date, NORMAL_FONT));
+        dateCell.setBorder(PdfPCell.NO_BORDER);
+        dateCell.setHorizontalAlignment(Element.ALIGN_RIGHT);
+        dateCell.setVerticalAlignment(Element.ALIGN_BOTTOM);
+        signTable.addCell(dateCell);
+
         document.add(signTable);
     }
 
@@ -399,14 +641,18 @@ public class DogBreederRegistrationApplicationPdfService {
         List<Map<String, Object>> docs = extractList(data.get("supportingDocuments"));
         if (docs != null) {
             for (Map<String, Object> doc : docs) {
-                String typeName = value(doc.get("documentTypeName")).toLowerCase(Locale.ROOT);
-                String mimeType = value(doc.get("mimeType")).toLowerCase(Locale.ROOT);
+                if (!isSignatureDocument(doc)) {
+                    continue;
+                }
 
-                if (typeName.contains("signature") || mimeType.startsWith("image/")) {
-                    String filePath = value(doc.get("filePath"));
-                    if (!filePath.equals("-")) {
-                        return Optional.ofNullable(resolveExistingDocumentPath(filePath));
-                    }
+                String filePath = value(doc.get("filePath"));
+                if (filePath.equals("-") || !isImageFile(filePath)) {
+                    continue;
+                }
+
+                Path resolved = resolveExistingDocumentPath(filePath);
+                if (resolved != null) {
+                    return Optional.of(resolved);
                 }
             }
         }
@@ -424,6 +670,41 @@ public class DogBreederRegistrationApplicationPdfService {
         }
 
         return Optional.empty();
+    }
+
+    private boolean isSignatureDocument(Map<String, Object> document) {
+        Object typeId = document.get("documentTypeId");
+        Object documentType = document.get("documentType");
+        if (typeId == null && documentType instanceof Map<?, ?> type) {
+            typeId = type.get("id");
+        }
+
+        if (typeId != null && SIGNATURE_DOCUMENT_TYPE_ID.toString().equals(String.valueOf(typeId))) {
+            return true;
+        }
+
+        String typeName = value(document.get("documentTypeName")).toLowerCase(Locale.ROOT);
+        String typeCode = value(document.get("documentTypeCode")).toLowerCase(Locale.ROOT);
+
+        if (documentType instanceof Map<?, ?> type) {
+            if ("-".equals(value(document.get("documentTypeName")))) {
+                typeName = value(type.get("name")).toLowerCase(Locale.ROOT);
+            }
+            if ("-".equals(value(document.get("documentTypeCode")))) {
+                typeCode = value(type.get("code")).toLowerCase(Locale.ROOT);
+            }
+        }
+
+        return typeName.contains("signature") || typeCode.contains("signature");
+    }
+
+    private boolean isImageFile(String filePath) {
+        String lower = filePath.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".png")
+                || lower.endsWith(".jpg")
+                || lower.endsWith(".jpeg")
+                || lower.endsWith(".gif")
+                || lower.endsWith(".webp");
     }
 
     private Path resolveExistingDocumentPath(String relativeFilePath) {
@@ -466,6 +747,8 @@ public class DogBreederRegistrationApplicationPdfService {
         if (uploadDir != null && !uploadDir.isBlank()) {
             roots.add(Paths.get(uploadDir).toAbsolutePath().normalize());
         }
+
+        roots.add(Paths.get("uploads").toAbsolutePath().normalize());
 
         return roots.stream().distinct().toList();
     }
